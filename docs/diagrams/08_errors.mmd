@@ -1,0 +1,20 @@
+flowchart TD
+  S["Startup: config.Load"] -->|"BACKEND/SARVAM/ANTHROPIC key missing"| X0["log.Fatal: process exits"]
+  S --> P["reports.Ping (10 s)"]
+  P -->|fails| W["warning logged, server still starts"]
+  P --> RUN["Server running"]
+  W --> RUN
+  RUN --> R["POST /ai/irrl/transcribe"]
+  R -->|"no audio / >10 MB"| E400["400 error JSON"]
+  R --> STT["Sarvam STT (60 s timeout)"]
+  STT -->|"non-200 / timeout"| E502["502 error JSON"]
+  STT --> AI["Claude tool loop<br/>(SDK: 2 retries on 408/409/429/5xx)"]
+  AI -->|"tool call fails"| TR["error sent back to Claude<br/>as tool result; loop continues"]
+  TR --> AI
+  AI -->|"API error / refusal / cancelled"| E200a["200 + transcript + error"]
+  AI --> TTS["Sarvam TTS"]
+  TTS -->|"error / no audio"| E200b["200 + answer text + error"]
+  TTS --> OK["200 complete response"]
+  RUN --> HL["GET /ai/health"]
+  HL -->|"report call fails (5 s)"| E503["503 error JSON"]
+  HL --> HOK["200 {status: ok}"]

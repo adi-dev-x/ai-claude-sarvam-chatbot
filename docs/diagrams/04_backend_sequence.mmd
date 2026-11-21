@@ -1,0 +1,28 @@
+sequenceDiagram
+  autonumber
+  participant C as Client
+  participant H as api.Handler
+  participant S as sarvam.Client
+  participant SA as Sarvam API
+  participant B as chat.Bot
+  participant A as Anthropic API
+  participant R as backend.Client
+  participant RA as Rental app
+  C->>H: POST /ai/irrl/transcribe (multipart audio)
+  H->>S: Transcribe(audio, filename)
+  S->>SA: POST /speech-to-text
+  SA-->>S: transcript, language_code
+  H->>B: Answer(ctx, transcript, language)
+  B->>A: messages.create (system, user, tools)
+  A-->>B: tool_use (e.g. business_snapshot)
+  B->>R: Report("snapshot", from, to)
+  R->>RA: GET /api/irrl/chat-reports/snapshot
+  RA-->>R: {msg, data}
+  R-->>B: data (raw JSON)
+  B->>A: messages.create (+ tool_result)
+  A-->>B: final text answer
+  B-->>H: answer
+  H->>S: TextToSpeech(answer, code)
+  S->>SA: POST /text-to-speech
+  SA-->>S: audios[0] (base64 WAV)
+  H-->>C: 200 JSON response

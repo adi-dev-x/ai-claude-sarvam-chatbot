@@ -5,9 +5,13 @@ English or another Indian language, and gets the answer back as text and as spee
 same language, computed by the rental app.
 
 ```
-audio ─► Sarvam speech-to-text (detects language)
-      ─► Claude, using the rental app's report endpoints as tools
-      ─► Sarvam text-to-speech in the spoken language
+audio ─► Sarvam speech-to-text (detects language) ─┐
+text  ─► Sarvam language detection ────────────────┤
+                                                   ▼
+         Sarvam translate: question → English
+      ─► answer in English (Claude + rental app reports, or the RAG service)
+      ─► Sarvam translate: answer → the user's language
+      ─► Sarvam text-to-speech in that language
 ```
 
 The chatbot has no database access. Every figure comes from the rental app
@@ -37,7 +41,20 @@ rental app rejects report requests without it, and disables the reports when it 
 
 ## API
 
-`POST /irrl/transcribe` — multipart form with the recording in field `audio` (max 10 MB).
+`POST /ai/irrl/transcribe` — answers from the rental app's reports.
+`POST /ai/bamboo/transcribe` — answers from the RAG service at `RAG_URL`
+(`POST /api/v1/rag/query`).
+
+Both accept the question in any of these forms (max 10 MB):
+
+- multipart form with the recording in field `audio`
+- multipart or URL-encoded form with typed text in field `text`
+- JSON body `{"text": "..."}`
+
+Typed text can be in any language; Sarvam detects it. Every question, spoken or typed, is
+translated to English, answered in English, and the answer is translated back to the user's
+language (English if Sarvam can't voice it). `question_english` and `answer_english` in the
+response show the English sides. For typed text, `transcript` is the text as sent.
 
 ```json
 {

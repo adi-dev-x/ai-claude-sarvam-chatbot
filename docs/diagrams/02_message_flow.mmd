@@ -1,0 +1,16 @@
+flowchart TD
+  A["1. Client records question<br/>and POSTs field 'audio'"] --> B{"2. Body within 10 MB<br/>and 'audio' present?"}
+  B -- no --> E1["400 {error: 'Audio file required'}"]
+  B -- yes --> C["3. sarvam.Transcribe<br/>saaras:v4, language_code=unknown"]
+  C -- error --> E2["502 {error: 'speech-to-text: ...'}"]
+  C -- "transcript + language_code" --> D{"4. Language in<br/>SpeechLanguages?"}
+  D -- yes --> F["reply in spoken language"]
+  D -- no --> G["fall back to en-IN / English"]
+  F --> H["5. chat.Bot.Answer<br/>prompt = date + language + question"]
+  G --> H
+  H --> I["6. Tool runner loop with Claude<br/>(max 8 API calls)"]
+  I -- error / refusal --> E3["200 with transcript + error"]
+  I -- "answer text" --> J["7. sarvam.TextToSpeech<br/>bulbul:v3, first 2,500 chars"]
+  J -- error --> E4["200 with transcript, answer + error"]
+  J -- "base64 WAV" --> K["8. 200 JSON: transcript, language codes,<br/>answer, audio_base64, audio_mime"]
+  K --> L["9. Client shows text and plays audio"]

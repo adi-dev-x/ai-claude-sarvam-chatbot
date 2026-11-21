@@ -1,0 +1,277 @@
+package goagent
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+)
+
+// Common abstraction
+type Agent interface {
+	Execute(input string) (string, error)
+}
+
+// 1. Claude
+type ClaudeAgent struct {
+	APIKey string
+	Model  string
+}
+
+func (a *ClaudeAgent) Execute(input string) (string, error) {
+	return fmt.Sprintf("Claude (%s): %s", a.Model, input), nil
+}
+
+// 2. OpenAI
+type OpenAIAgent struct {
+	APIKey string
+	Model  string
+}
+
+func (a *OpenAIAgent) Execute(input string) (string, error) {
+	return fmt.Sprintf("OpenAI (%s): %s", a.Model, input), nil
+}
+
+// 3. Gemini
+type GeminiAgent struct {
+	Model     string
+	MaxTokens int
+}
+
+func (a *GeminiAgent) Execute(input string) (string, error) {
+	return fmt.Sprintf("Gemini (%s): %s", a.Model, input), nil
+}
+
+// 4. Sarvam
+type SarvamAgent struct {
+	Language string
+}
+
+func (a *SarvamAgent) Execute(input string) (string, error) {
+	return fmt.Sprintf("Sarvam [%s]: %s", a.Language, input), nil
+}
+
+// 5. Report
+type ReportAgent struct {
+	DatabaseName string
+}
+
+func (a *ReportAgent) Execute(input string) (string, error) {
+	return fmt.Sprintf("Report from %s: %s", a.DatabaseName, input), nil
+}
+
+// 6. Analytics
+type AnalyticsAgent struct {
+	CacheEnabled bool
+}
+
+func (a *AnalyticsAgent) Execute(input string) (string, error) {
+	return fmt.Sprintf("Analytics: %s", input), nil
+}
+
+// 7. Billing
+type BillingAgent struct {
+	Currency string
+}
+
+func (a *BillingAgent) Execute(input string) (string, error) {
+	return fmt.Sprintf("Billing (%s): %s", a.Currency, input), nil
+}
+
+// 8. Customer
+type CustomerAgent struct {
+	TableName string
+}
+
+func (a *CustomerAgent) Execute(input string) (string, error) {
+	return fmt.Sprintf("Customer lookup (%s): %s", a.TableName, input), nil
+}
+
+// 9. Weather
+type WeatherAgent struct {
+	Provider string
+}
+
+func (a *WeatherAgent) Execute(input string) (string, error) {
+	return fmt.Sprintf("Weather (%s): %s", a.Provider, input), nil
+}
+
+// 10. Notification
+type NotificationAgent struct {
+	SMTPHost string
+}
+
+func (a *NotificationAgent) Execute(input string) (string, error) {
+	return fmt.Sprintf("Notification (%s): %s", a.SMTPHost, input), nil
+}
+
+// Factories create concrete instances on demand.
+type AgentFactory func() Agent
+
+// Registry holds factories and caches created instances.
+type AgentRegistry struct {
+	mu              sync.Mutex
+	runnerfactories map[string]AgentFactory
+	runnerinstances map[string]Agent
+	clients         map[string]any
+}
+
+func NewAgentRegistry() *AgentRegistry {
+	return &AgentRegistry{
+		runnerfactories: make(map[string]AgentFactory),
+		runnerinstances: make(map[string]Agent),
+	}
+}
+
+func (r *AgentRegistry) Register(
+	name string,
+	factory AgentFactory,
+) error {
+	name = strings.TrimSpace(name)
+
+	if name == "" {
+		return errors.New("agent name cannot be empty")
+	}
+	if factory == nil {
+		return errors.New("agent factory cannot be nil")
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if _, exists := r.runnerfactories[name]; exists {
+		return fmt.Errorf("agent %q already registered", name)
+	}
+
+	r.runnerfactories[name] = factory
+	return nil
+}
+
+// Get creates the agent only on the first request.
+// Later requests reuse the cached instance.
+func (r *AgentRegistry) Get(name string) (Agent, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if agent, exists := r.runnerinstances[name]; exists {
+		return agent, nil
+	}
+
+	factory, exists := r.runnerfactories[name]
+	if !exists {
+		return nil, fmt.Errorf("unknown agent %q", name)
+	}
+
+	agent := factory()
+	if agent == nil {
+		return nil, fmt.Errorf("factory returned nil for %q", name)
+	}
+
+	r.runnerinstances[name] = agent
+	return agent, nil
+}
+
+// Register all 10 agents.
+// This registers factories; it does not create the agent instances.
+func registerAgents(r *AgentRegistry) error {
+	registrations := []struct {
+		name    string
+		factory AgentFactory
+	}{
+		{"claude", func() Agent {
+			return &ClaudeAgent{
+				APIKey: "claude-key",
+				Model:  "claude-model",
+			}
+		}},
+		{"openai", func() Agent {
+			return &OpenAIAgent{
+				APIKey: "openai-key",
+				Model:  "openai-model",
+			}
+		}},
+		{"gemini", func() Agent {
+			return &GeminiAgent{
+				Model:     "gemini-model",
+				MaxTokens: 2048,
+			}
+		}},
+		{"sarvam", func() Agent {
+			return &SarvamAgent{Language: "Malayalam"}
+		}},
+		{"report", func() Agent {
+			return &ReportAgent{DatabaseName: "business_db"}
+		}},
+		{"analytics", func() Agent {
+			return &AnalyticsAgent{CacheEnabled: true}
+		}},
+		{"billing", func() Agent {
+			return &BillingAgent{Currency: "INR"}
+		}},
+		{"customer", func() Agent {
+			return &CustomerAgent{TableName: "customers"}
+		}},
+		{"weather", func() Agent {
+			return &WeatherAgent{Provider: "weather-api"}
+		}},
+		{"notification", func() Agent {
+			return &NotificationAgent{SMTPHost: "smtp.example.com"}
+		}},
+	}
+
+	for _, item := range registrations {
+		if err := r.Register(item.name, item.factory); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func runAgent(
+	registry *AgentRegistry,
+	name string,
+	input string,
+) error {
+	agent, err := registry.Get(name)
+	if err != nil {
+		return err
+	}
+
+	result, err := agent.Execute(input)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("[%s] %s\n", name, result)
+	return nil
+}
+
+func main() {
+	registry := NewAgentRegistry()
+
+	if err := registerAgents(registry); err != nil {
+		panic(err)
+	}
+
+	fmt.Println("Registered 10 agent factories.")
+	fmt.Println("No concrete agent instances created yet.")
+	fmt.Println()
+
+	// These calls create only three instances.
+	_ = runAgent(registry, "claude", "Summarize this report")
+	_ = runAgent(registry, "report", "Monthly revenue")
+	_ = runAgent(registry, "sarvam", "സുഖമാണോ?")
+
+	fmt.Println()
+
+	// Claude is already cached, so its instance is reused.
+	_ = runAgent(registry, "claude", "Explain the results")
+
+	fmt.Println()
+
+	// Unknown agent: returns an error.
+	if err := runAgent(registry, "unknown", "test"); err != nil {
+		fmt.Println("Error:", err)
+	}
+}

@@ -1,0 +1,12 @@
+flowchart TB
+  subgraph REQ1["Request 1"]
+    direction LR
+    Q1["Question 1"] --> M1["Fresh message list:<br/>1 user message"] --> T1["Tool calls + results<br/>held in runner memory"] --> A1["Answer 1"]
+  end
+  subgraph REQ2["Request 2 (later)"]
+    direction LR
+    Q2["Question 2"] --> M2["Fresh message list:<br/>1 user message"] --> T2["Tool calls + results<br/>held in runner memory"] --> A2["Answer 2"]
+  end
+  REQ1 -. "nothing carried over: no session, no database, no cache" .-> REQ2
+  DB[("Rental app PostgreSQL<br/>business data only, read on every tool call")]
+  REQ2 -- "tool calls read live data" --> DB

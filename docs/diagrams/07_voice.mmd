@@ -1,0 +1,19 @@
+sequenceDiagram
+  autonumber
+  participant O as Owner (client)
+  participant H as ai-chatbot
+  participant STT as Sarvam STT (saaras:v4)
+  participant LLM as Claude
+  participant TTS as Sarvam TTS (bulbul:v3)
+  O->>H: recorded audio (any format Sarvam accepts)
+  H->>STT: audio + language_code=unknown
+  Note over STT: audio becomes text,<br/>language detected (e.g. ml-IN)
+  STT-->>H: transcript + language_code
+  Note over H: map code to language name,<br/>unsupported codes use en-IN
+  H->>LLM: question + "Write the answer in Malayalam"
+  Note over LLM: answer written directly in<br/>target language (no separate<br/>translation service)
+  LLM-->>H: answer text
+  H->>TTS: answer (max 2,500 chars) + language code
+  TTS-->>H: base64 WAV
+  H-->>O: text + audio_base64
+  Note over O: client decodes base64 WAV and plays it

@@ -46,22 +46,30 @@ var ist = time.FixedZone("IST", 5*60*60+30*60)
 
 // Bot answers natural-language questions about the business. Its tools are the rental
 // app's read-only report endpoints, so every figure follows the app's own rules.
+type GenericTool struct {
+	keytopic string
+
+	description string
+
+	executer string /// temp understand
+
+}
 type Bot struct {
-	client  anthropic.Client
-	reports *backend.Client
-	tools   []anthropic.BetaTool
+	anthropicClient anthropic.Client
+	reports         *backend.Client
+	anthropicTools  []anthropic.BetaTool
 }
 
 func New(apiKey string, reports *backend.Client) (*Bot, error) {
 	bot := &Bot{
-		client:  anthropic.NewClient(option.WithAPIKey(apiKey)),
-		reports: reports,
+		anthropicClient: anthropic.NewClient(option.WithAPIKey(apiKey)),
+		reports:         reports,
 	}
 	tools, err := bot.buildTools()
 	if err != nil {
 		return nil, err
 	}
-	bot.tools = tools
+	bot.anthropicTools = tools
 	return bot, nil
 }
 
@@ -71,7 +79,7 @@ func (b *Bot) Answer(ctx context.Context, question, replyLanguage string) (strin
 	today := time.Now().In(ist).Format("Monday, 2006-01-02")
 	prompt := fmt.Sprintf("Today is %s.\nWrite the answer in %s.\n\nQuestion: %s", today, replyLanguage, question)
 
-	runner := b.client.Beta.Messages.NewToolRunner(b.tools, anthropic.BetaToolRunnerParams{
+	runner := b.anthropicClient.Beta.Messages.NewToolRunner(b.anthropicTools, anthropic.BetaToolRunnerParams{
 		BetaMessageNewParams: anthropic.BetaMessageNewParams{
 			Model:        chatModel,
 			MaxTokens:    16000,

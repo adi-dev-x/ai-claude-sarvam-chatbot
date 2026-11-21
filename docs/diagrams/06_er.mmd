@@ -1,0 +1,54 @@
+erDiagram
+  customer ||--o{ delivery_chelan : "customer_id"
+  delivery_chelan ||--o{ delivery_items : "order_id"
+  items ||--o{ delivery_items : "item_id"
+  delivery_chelan ||--o{ transaction : "order_id"
+  items ||--o{ repair_history : "item_id (stored as text)"
+  customer {
+    uuid customer_id PK
+    text name
+    text short_name
+    text phone
+    text gst
+    text address
+    text type
+    text status
+  }
+  delivery_chelan {
+    uuid delivery_id PK
+    uuid customer_id FK
+    varchar order_number
+    text status
+    timestamp placed_at
+    integer generated_amount
+    integer advance_amount
+    timestamp declined_at
+  }
+  delivery_items {
+    uuid delivery_item_id PK
+    uuid order_id FK
+    uuid item_id FK
+    uuid customer_id FK
+    integer rent_amount
+    timestamp placed_at
+    timestamp returned_at "planned end date"
+    text status
+  }
+  items {
+    uuid item_id PK
+    text product_code "added by migration"
+    text item_name
+    text category "AVAILABLE, RENTED, ..."
+  }
+  transaction {
+    integer id PK
+    uuid order_id FK
+    numeric amount
+    varchar status "PENDING, COMPLETED, FAILED"
+  }
+  repair_history {
+    bigserial id PK
+    text item_id
+    integer amount
+    timestamp created_at
+  }

@@ -1,0 +1,28 @@
+flowchart TB
+  UI["Client: owner's browser / app (not in this repository)<br/>records voice, shows text, plays audio"]
+  subgraph CHATBOT["ai-chatbot service (Go, default port 5090) — internal"]
+    direction LR
+    H["api.Handler<br/>POST /ai/irrl/transcribe<br/>GET /ai/health"]
+    SV["sarvam.Client<br/>Transcribe / TextToSpeech"]
+    BOT["chat.Bot<br/>system prompt + 14 tools<br/>SDK tool runner"]
+    BC["backend.Client<br/>Report / Ping"]
+    H --> SV
+    H --> BOT
+    BOT --> BC
+  end
+  SAR["External: Sarvam AI<br/>speech-to-text saaras:v4<br/>text-to-speech bulbul:v3"]
+  CL["External: Anthropic Messages API<br/>model claude-opus-5-5"]
+  subgraph RENTAL["Rental app: go-clean-code-eccomerce — internal"]
+    direction LR
+    RR["/api/irrl/chat-reports/*<br/>chatbotKeyAuth"]
+    SVC["irrl service + repository<br/>read-only SQL"]
+    DB[("PostgreSQL")]
+    RR --> SVC --> DB
+  end
+  UI == "① multipart audio (HTTP POST)" ==> H
+  H == "⑥ JSON: transcript, answer, base64 WAV" ==> UI
+  SV -- "② ⑤ HTTPS: audio in / text out, text in / audio out" --> SAR
+  BOT -- "③ HTTPS: messages, tool definitions, tool results" --> CL
+  BC -- "④ HTTP GET + X-Chatbot-Key header" --> RR
+  classDef ext fill:#FDF2E3,stroke:#B7791F,color:#222;
+  class SAR,CL ext;

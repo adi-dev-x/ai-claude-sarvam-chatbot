@@ -1,0 +1,16 @@
+flowchart TB
+  U["Client browser / app"] -->|"HTTPS (Unable to Verify)"| P["Reverse proxy / gateway<br/>(not in repo; implied by /ai and /api prefixes)"]
+  subgraph HOST["Server host(s)"]
+    direction LR
+    C["ai-chatbot container<br/>debian:bookworm-slim, port 5090<br/>config from .env or env vars"]
+    RA["Rental app (Echo server)<br/>CHATBOT_API_KEY set"]
+    PG[("PostgreSQL 15")]
+    C -->|"BACKEND_URL + X-Chatbot-Key"| RA
+    RA --> PG
+  end
+  P -->|"/ai/*"| C
+  P -->|"/api/*"| RA
+  C -->|"HTTPS, api-subscription-key"| SAR["External: api.sarvam.ai"]
+  C -->|"HTTPS, x-api-key"| AN["External: api.anthropic.com"]
+  classDef ext fill:#FDF2E3,stroke:#B7791F,color:#222;
+  class SAR,AN ext;

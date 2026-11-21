@@ -12,6 +12,9 @@ type Config struct {
 	BackendURL    string
 	BackendAPIKey string
 
+	// RAGURL is the RAG service that answers knowledge questions (POST /api/v1/rag/query).
+	RAGURL string
+
 	Host          string
 	Port          string
 	AllowedOrigin string
@@ -28,6 +31,8 @@ func Load(envFile string) (Config, error) {
 	cfg := Config{
 		BackendURL:    getenv("BACKEND_URL", "http://localhost:5080"),
 		BackendAPIKey: os.Getenv("BACKEND_API_KEY"),
+
+		RAGURL: getenv("RAG_URL", "http://localhost:8000"),
 
 		Host:          getenv("HOST", "0.0.0.0"),
 		Port:          getenv("SERVER_PORT", "5090"),

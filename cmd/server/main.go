@@ -6,14 +6,23 @@ import (
 	"net/http"
 	"time"
 
+	"aichatbot/internal/agentrunner"
 	"aichatbot/internal/api"
 	"aichatbot/internal/backend"
 	"aichatbot/internal/chat"
 	"aichatbot/internal/config"
+	"aichatbot/internal/rag"
 	"aichatbot/internal/sarvam"
 )
 
+// Names the provider clients and agents are stored under in agentrunner.AgentEntries.
+const (
+	sarvamAgent = "sarvam"
+	claudeAgent = "claude"
+)
+
 func main() {
+	agentrunner.AgentEntries = *agentrunner.NewAgentRegistry()
 	cfg, err := config.Load(".env")
 	if err != nil {
 		log.Fatal(err)
@@ -33,7 +42,46 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	handler := api.NewHandler(sarvam.NewClient(cfg.SarvamAPIKey), bot, reports)
+
+	// Phase 1: keep each provider's client under its name.
+	if err := agentrunner.AgentEntries.StoreClients(sarvamAgent, sarvam.NewClient(cfg.SarvamAPIKey)); err != nil {
+		log.Fatal(err)
+	}
+	if err := agentrunner.AgentEntries.StoreClients(claudeAgent, bot); err != nil {
+		log.Fatal(err)
+	}
+
+	// Phase 2: register the stored Sarvam client as a voice agent.
+	stored, err := agentrunner.AgentEntries.GetClients(sarvamAgent)
+	if err != nil {
+		log.Fatal(err)
+	}
+	sarvamClient, ok := stored.(*sarvam.Client)
+	if !ok {
+		log.Fatalf("client %q is %T, not *sarvam.Client", sarvamAgent, stored)
+	}
+	if err := agentrunner.AgentEntries.RegisterVoice(sarvamAgent, sarvam.NewVoiceAgent(sarvamClient)); err != nil {
+		log.Fatal(err)
+	}
+
+	// Phase 3: register the stored Claude bot as a runner agent.
+	stored, err = agentrunner.AgentEntries.GetClients(claudeAgent)
+	if err != nil {
+		log.Fatal(err)
+	}
+	claudeBot, ok := stored.(*chat.Bot)
+	if !ok {
+		log.Fatalf("client %q is %T, not *chat.Bot", claudeAgent, stored)
+	}
+	if err := agentrunner.AgentEntries.RegisterRunner(claudeAgent, claudeBot); err != nil {
+		log.Fatal(err)
+	}
+
+	runner, err := agentrunner.AgentEntries.GetRunner(claudeAgent)
+	if err != nil {
+		log.Fatal(err)
+	}
+	handler := api.NewHandler(sarvamClient, runner, reports, rag.NewClient(cfg.RAGURL))
 
 	server := &http.Server{
 		Addr:              cfg.Host + ":" + cfg.Port,

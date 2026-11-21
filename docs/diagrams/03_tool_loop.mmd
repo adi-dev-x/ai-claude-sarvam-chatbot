@@ -1,0 +1,13 @@
+flowchart TD
+  P["System prompt<br/>(chatSystemPrompt: data rules + answer style)"] --> R
+  U["User message<br/>Today is DATE (IST)<br/>Write the answer in LANGUAGE<br/>Question: TRANSCRIPT"] --> R
+  T["14 tool definitions<br/>name, description, JSON schema"] --> R
+  R["BetaMessageNewParams<br/>model claude-opus-5-5, max_tokens 16000,<br/>effort medium, server-side fallback"] --> C["Claude inference"]
+  C --> Q{"Response contains<br/>tool_use blocks?"}
+  Q -- no --> F["Final message:<br/>text blocks joined and trimmed"]
+  Q -- yes --> X["SDK runs each tool handler<br/>newReportTool -> backend.Report"]
+  X --> Y["Rental app report JSON<br/>truncated to 20 rows"]
+  Y --> Z["tool_result appended to messages<br/>(error -> is_error result)"]
+  Z --> L{"8 API calls reached?"}
+  L -- no --> C
+  L -- yes --> F2["Runner stops; last message returned<br/>(may hold no final text)"]
