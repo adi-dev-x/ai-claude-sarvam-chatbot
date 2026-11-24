@@ -34,9 +34,9 @@ func NewHandler(sarvamClient *sarvam.Client, bot agentrunner.AgentRunner, report
 // Routes registers the endpoints, wrapped in CORS for allowedOrigin.
 func (h *Handler) Routes(allowedOrigin string) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /ai/irrl/transcribe", h.transcribe)
-	mux.HandleFunc("POST /ai/bamboo/transcribe", h.bambootranscribe)
-	mux.HandleFunc("GET /ai/health", h.health)
+	mux.HandleFunc("POST /irrl/ai/irrl/transcribe", h.transcribe)
+	mux.HandleFunc("POST /irrl/ai/bamboo/transcribe", h.bambootranscribe)
+	mux.HandleFunc("GET /irrl/ai/health", h.health)
 	return withCORS(mux, allowedOrigin)
 }
 
