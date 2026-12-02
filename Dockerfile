@@ -11,5 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /app/ai-chatbot .
+# App definitions (tools, prompts, backend and RAG URLs); override with APPS_CONFIG or a volume.
+COPY --from=builder /app/config ./config
 EXPOSE 5090
 CMD ["/app/ai-chatbot"]

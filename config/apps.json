@@ -1,0 +1,291 @@
+{
+  "apps": {
+    "irrl": {
+      "task": {
+        "system_prompt_file": "prompts/irrl_task.md",
+        "backend": {
+          "base_url": "${BACKEND_URL:-http://localhost:5080}",
+          "path_prefix": "/irrl/chat-reports/",
+          "auth_header": "X-Chatbot-Key",
+          "api_key": "${BACKEND_API_KEY}",
+          "data_field": "data",
+          "health_endpoint": "order-status-summary"
+        },
+        "tools": [
+          {
+            "name": "business_snapshot",
+            "endpoint": "snapshot",
+            "description": "Headline numbers for a period: rental income earned, orders placed and their value, advances received, cancelled orders, repair events and repair cost. Also the current state: units on rent and available, units overdue for return, total owed by customers and how many customers owe. Use for today, this month, last month, and period comparisons (call once per period).",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "string",
+                  "description": "First day of the period, YYYY-MM-DD"
+                },
+                "to": {
+                  "type": "string",
+                  "description": "Last day of the period (inclusive), YYYY-MM-DD"
+                }
+              },
+              "required": [
+                "from",
+                "to"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "income_by_equipment",
+            "endpoint": "income-by-equipment",
+            "description": "Rental income, rented unit-days and utilization % per product for a period, with units owned. Use for most/least earning equipment, demand and utilization.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "string",
+                  "description": "First day of the period, YYYY-MM-DD"
+                },
+                "order": {
+                  "type": "string",
+                  "enum": [
+                    "highest",
+                    "lowest"
+                  ],
+                  "description": "highest income first (default) or lowest income first"
+                },
+                "to": {
+                  "type": "string",
+                  "description": "Last day of the period (inclusive), YYYY-MM-DD"
+                }
+              },
+              "required": [
+                "from",
+                "to"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "fleet_status",
+            "endpoint": "fleet-status",
+            "description": "Current unit counts per product: total, available, rented, reserved, at site, damaged, repairing, blocked, worn out, and utilization now. The first row is the total for all products.",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "idle_equipment",
+            "endpoint": "idle-equipment",
+            "description": "Per product, available units that have not been rented in the last N days (including never rented), with the oldest last-rented date.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "days": {
+                  "type": "integer",
+                  "description": "Number of days"
+                }
+              },
+              "required": [
+                "days"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "receivables",
+            "endpoint": "receivables",
+            "description": "Money owed per customer on orders at least min_age_days old (0 for everything), highest first, with pending invoice amounts and the age of the oldest unpaid order. The first row is the total for all customers.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "min_age_days": {
+                  "type": "integer",
+                  "description": "Only count orders at least this many days old. 0 for all."
+                }
+              },
+              "required": [
+                "min_age_days"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "customer_payment_history",
+            "endpoint": "customer-payment-history",
+            "description": "Recent orders of a customer (matched by partial name) with order amount, advance, invoices paid and pending, amount owed and order age.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "limit": {
+                  "type": "integer",
+                  "description": "How many recent orders to return (1-20)"
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Full or partial customer name"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "largest_orders",
+            "endpoint": "largest-orders",
+            "description": "Individual orders ranked by order amount, largest first, with customer, amount, paid, owed, status and date.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "limit": {
+                  "type": "integer",
+                  "description": "How many rows to return (1-20). Use 1 for 'the highest'."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "rental_returns",
+            "endpoint": "rental-returns",
+            "description": "Rented units past their planned return date, plus units due back within the next N days (0 for overdue only). Includes days overdue (negative means due in future), daily rent and the rent not yet billed for overdue days.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "days": {
+                  "type": "integer",
+                  "description": "Number of days"
+                }
+              },
+              "required": [
+                "days"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "customer_directory",
+            "endpoint": "customer-details",
+            "description": "Every registered customer, including those with no orders: total_customers (the count matching name, or of all customers when name is empty), the count per customer type, and contact details (name, short name, phone, type, GST, address, email, flag, status) of the first ones alphabetically. Use for how many customers there are, and for a customer's phone, address or GST.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "limit": {
+                  "type": "integer",
+                  "description": "How many customers to list (1-20)"
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Full or partial customer name, short name or phone. Leave empty for all customers."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "customer_activity",
+            "endpoint": "customer-activity",
+            "description": "Per customer with live orders: lifetime orders, revenue, amount owed, last order date and days since last order. Use for most valuable, lapsed and follow-up customers. Customers without orders are not listed, so do not use it to count customers.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "sort": {
+                  "type": "string",
+                  "enum": [
+                    "revenue",
+                    "inactive"
+                  ],
+                  "description": "revenue: highest lifetime revenue first. inactive: longest time since last order first"
+                }
+              },
+              "required": [
+                "sort"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "repair_vs_income",
+            "endpoint": "repair-vs-income",
+            "description": "Per product for a period: repair events, units repaired, repair cost, rental income, repair cost as % of income, and units damaged or in repair now. Only products with repairs or damage are listed.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "string",
+                  "description": "First day of the period, YYYY-MM-DD"
+                },
+                "to": {
+                  "type": "string",
+                  "description": "Last day of the period (inclusive), YYYY-MM-DD"
+                }
+              },
+              "required": [
+                "from",
+                "to"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "revenue_trend",
+            "endpoint": "revenue-trend",
+            "description": "Value of orders placed per day, week or month for recent periods. Useful for trends and rough forecasts.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "limit": {
+                  "type": "integer",
+                  "description": "How many recent periods to return (1-20)"
+                },
+                "period": {
+                  "type": "string",
+                  "enum": [
+                    "daily",
+                    "weekly",
+                    "monthly"
+                  ],
+                  "description": "Bucket size"
+                }
+              },
+              "required": [
+                "period"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "order_status_summary",
+            "endpoint": "order-status-summary",
+            "description": "Number of orders in each status.",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "customer_damage_stats",
+            "endpoint": "customer-damage",
+            "description": "Damage counts per customer.",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            }
+          }
+        ]
+      }
+    },
+    "bamboo": {
+      "rag": {
+        "base_url": "${RAG_URL:-http://localhost:8000}",
+        "query_path": "/api/v1/rag/query"
+      }
+    }
+  }
+}

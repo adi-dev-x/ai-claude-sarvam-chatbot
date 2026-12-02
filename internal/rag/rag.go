@@ -1,4 +1,4 @@
-// Package rag calls the RAG service's single query endpoint (POST /api/v1/rag/query).
+// Package rag calls a RAG service's query endpoint (by default POST /api/v1/rag/query).
 package rag
 
 import (
@@ -12,17 +12,16 @@ import (
 	"time"
 )
 
-const queryPath = "/api/v1/rag/query"
-
 type Client struct {
-	baseURL string
-	http    *http.Client
+	queryURL string
+	http     *http.Client
 }
 
-func NewClient(baseURL string) *Client {
+// NewClient queries baseURL + queryPath.
+func NewClient(baseURL, queryPath string) *Client {
 	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		http:    &http.Client{Timeout: 90 * time.Second},
+		queryURL: strings.TrimRight(baseURL, "/") + "/" + strings.TrimLeft(queryPath, "/"),
+		http:     &http.Client{Timeout: 90 * time.Second},
 	}
 }
 
@@ -53,7 +52,7 @@ func (c *Client) Query(ctx context.Context, question string) (*Response, error) 
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+queryPath, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.queryURL, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}

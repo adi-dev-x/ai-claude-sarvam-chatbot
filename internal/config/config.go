@@ -8,12 +8,13 @@ import (
 )
 
 type Config struct {
-	// BackendURL is the rental app (go-clean-code-eccomerce); BackendAPIKey must match its CHATBOT_API_KEY.
-	BackendURL    string
-	BackendAPIKey string
+	// AppsConfig is the JSON file defining each app's task backend, tools and RAG service.
+	// It can reference other variables, e.g. BACKEND_URL, BACKEND_API_KEY and RAG_URL.
+	AppsConfig string
 
-	// RAGURL is the RAG service that answers knowledge questions (POST /api/v1/rag/query).
-	RAGURL string
+	// APIPrefix is put before every route, e.g. "/irrl/ai" gives /irrl/ai/{app}/transcribetask.
+	// It starts with "/" and has no trailing "/", or is empty.
+	APIPrefix string
 
 	Host          string
 	Port          string
@@ -29,10 +30,8 @@ func Load(envFile string) (Config, error) {
 	loadEnv(envFile)
 
 	cfg := Config{
-		BackendURL:    getenv("BACKEND_URL", "http://localhost:5080"),
-		BackendAPIKey: os.Getenv("BACKEND_API_KEY"),
-
-		RAGURL: getenv("RAG_URL", "http://localhost:8000"),
+		AppsConfig: getenv("APPS_CONFIG", "config/apps.json"),
+		APIPrefix:  routePrefix(getenv("API_PREFIX", "/ai")),
 
 		Host:          getenv("HOST", "0.0.0.0"),
 		Port:          getenv("SERVER_PORT", "5090"),
@@ -44,7 +43,6 @@ func Load(envFile string) (Config, error) {
 
 	var missing []string
 	for name, value := range map[string]string{
-		"BACKEND_API_KEY":   cfg.BackendAPIKey,
 		"SARVAM_API_KEY":    cfg.SarvamAPIKey,
 		"ANTHROPIC_API_KEY": cfg.AnthropicAPIKey,
 	} {
@@ -56,6 +54,15 @@ func Load(envFile string) (Config, error) {
 		return cfg, fmt.Errorf("missing required settings: %s", strings.Join(missing, ", "))
 	}
 	return cfg, nil
+}
+
+// routePrefix normalises prefix to "/a/b", or "" for the root.
+func routePrefix(prefix string) string {
+	prefix = strings.Trim(strings.TrimSpace(prefix), "/")
+	if prefix == "" {
+		return ""
+	}
+	return "/" + prefix
 }
 
 func getenv(key, fallback string) string {

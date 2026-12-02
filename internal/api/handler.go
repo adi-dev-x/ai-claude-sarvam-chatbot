@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -20,23 +22,31 @@ import (
 
 const maxUploadBytes = 10 << 20
 
+// App is one application the chatbot answers for, chosen by the {app} path segment.
+type App struct {
+	// Task answers transcribetask with the app's backend tools; nil when the app has none.
+	Task agentrunner.AgentRunner
+	// Backend is the task backend, checked by health; nil when Task is.
+	Backend *backend.Client
+	// RAG answers transcriberag; nil when the app has no RAG service.
+	RAG *rag.Client
+}
+
 type Handler struct {
-	sarvam  *sarvam.Client
-	bot     agentrunner.AgentRunner
-	reports *backend.Client
-	rag     *rag.Client
+	sarvam *sarvam.Client
+	apps   map[string]*App
 }
 
-func NewHandler(sarvamClient *sarvam.Client, bot agentrunner.AgentRunner, reports *backend.Client, ragClient *rag.Client) *Handler {
-	return &Handler{sarvam: sarvamClient, bot: bot, reports: reports, rag: ragClient}
+func NewHandler(sarvamClient *sarvam.Client, apps map[string]*App) *Handler {
+	return &Handler{sarvam: sarvamClient, apps: apps}
 }
 
-// Routes registers the endpoints, wrapped in CORS for allowedOrigin.
-func (h *Handler) Routes(allowedOrigin string) http.Handler {
+// Routes registers the endpoints under prefix (e.g. "/irrl/ai"), wrapped in CORS for allowedOrigin.
+func (h *Handler) Routes(prefix, allowedOrigin string) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /irrl/ai/irrl/transcribe", h.transcribe)
-	mux.HandleFunc("POST /irrl/ai/bamboo/transcribe", h.bambootranscribe)
-	mux.HandleFunc("GET /irrl/ai/health", h.health)
+	mux.HandleFunc("POST "+prefix+"/{app}/transcribetask", h.transcribeTask)
+	mux.HandleFunc("POST "+prefix+"/{app}/transcriberag", h.transcribeRAG)
+	mux.HandleFunc("GET "+prefix+"/health", h.health)
 	return withCORS(mux, allowedOrigin)
 }
 
@@ -53,22 +63,51 @@ type transcribeResponse struct {
 	Error           string `json:"error,omitempty"`
 }
 
-// transcribe answers a question about the rental app's reports (see serve for the input forms).
-func (h *Handler) transcribe(w http.ResponseWriter, r *http.Request) {
+// transcribeTask answers a question with Claude calling the app's backend endpoints as
+// tools: for questions about live data and for starting workflows (see serve for the input forms).
+func (h *Handler) transcribeTask(w http.ResponseWriter, r *http.Request) {
+	name, app := h.app(w, r)
+	if app == nil {
+		return
+	}
+	if app.Task == nil {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("app %q has no task backend", name))
+		return
+	}
 	h.serve(w, r, func(ctx context.Context, question string) (string, error) {
-		return h.bot.Answer(ctx, question, sarvam.SpeechLanguages[english])
+		return app.Task.Answer(ctx, question, sarvam.SpeechLanguages[english])
 	})
 }
 
-// bambootranscribe answers a BambooLoops question from the RAG service (see serve for the input forms).
-func (h *Handler) bambootranscribe(w http.ResponseWriter, r *http.Request) {
+// transcribeRAG answers a question from the app's RAG service, which only reads its
+// documents (see serve for the input forms).
+func (h *Handler) transcribeRAG(w http.ResponseWriter, r *http.Request) {
+	name, app := h.app(w, r)
+	if app == nil {
+		return
+	}
+	if app.RAG == nil {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("app %q has no RAG service", name))
+		return
+	}
 	h.serve(w, r, func(ctx context.Context, question string) (string, error) {
-		result, err := h.rag.Query(ctx, question)
+		result, err := app.RAG.Query(ctx, question)
 		if err != nil {
 			return "", err
 		}
 		return stripCitations(result.Answer), nil
 	})
+}
+
+// app returns the app named by the {app} path segment, or writes a 404 and returns nil.
+func (h *Handler) app(w http.ResponseWriter, r *http.Request) (string, *App) {
+	name := r.PathValue("app")
+	app, ok := h.apps[name]
+	if !ok {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown app %q", name))
+		return name, nil
+	}
+	return name, app
 }
 
 // english is the language every question is answered in before translating back.
@@ -218,14 +257,38 @@ func stripCitations(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// health checks each app's task backend and reports "ok", "not checked" (no health
+// endpoint configured) or the error per app. Any error makes it a 503.
 func (h *Handler) health(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-	if err := h.reports.Ping(ctx); err != nil {
-		writeError(w, http.StatusServiceUnavailable, err.Error())
-		return
+	names := make([]string, 0, len(h.apps))
+	for name, app := range h.apps {
+		if app.Backend != nil {
+			names = append(names, name)
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	sort.Strings(names)
+
+	status, apps := "ok", make(map[string]string, len(names))
+	for _, name := range names {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		err := h.apps[name].Backend.Ping(ctx)
+		cancel()
+		switch {
+		case err == nil:
+			apps[name] = "ok"
+		case errors.Is(err, backend.ErrNoHealthCheck):
+			apps[name] = "not checked"
+		default:
+			apps[name] = err.Error()
+			status = "unavailable"
+		}
+	}
+
+	code := http.StatusOK
+	if status != "ok" {
+		code = http.StatusServiceUnavailable
+	}
+	writeJSON(w, code, map[string]any{"status": status, "apps": apps})
 }
 
 func withCORS(next http.Handler, allowedOrigin string) http.Handler {
