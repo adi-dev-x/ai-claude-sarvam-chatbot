@@ -1,4 +1,6 @@
-// Package api exposes the voice chatbot over HTTP.
+// Package api exposes the assistant over HTTP. Handlers only read requests and write
+// responses: answering is the orchestrator's job (package chat), and the language steps
+// around it are in pipeline.go.
 package api
 
 import (
@@ -6,50 +8,102 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log"
 	"net/http"
-	"regexp"
 	"sort"
-	"strings"
+	"sync"
 	"time"
 
-	"aichatbot/internal/agentrunner"
 	"aichatbot/internal/backend"
+	"aichatbot/internal/chat"
 	"aichatbot/internal/rag"
+	"aichatbot/internal/rtc"
 	"aichatbot/internal/sarvam"
+	"aichatbot/internal/schedule"
 )
 
 const maxUploadBytes = 10 << 20
 
-// App is one application the chatbot answers for, chosen by the {app} path segment.
+// Speech is the speech and language service; *sarvam.Client implements it.
+type Speech interface {
+	Transcribe(audio []byte, filename string) (*sarvam.Transcript, error)
+	DetectLanguage(text string) (string, error)
+	Translate(text, sourceCode, targetCode string) (string, error)
+	TextToSpeech(text, languageCode string) (string, error)
+}
+
+// Assistant answers a question with Claude and the app's tools; *chat.Bot implements it.
+type Assistant interface {
+	Run(ctx context.Context, req chat.Request) (*chat.Result, error)
+}
+
+// App is one application the assistant answers for, chosen by the {app} path segment.
 type App struct {
-	// Task answers transcribetask with the app's backend tools; nil when the app has none.
-	Task agentrunner.AgentRunner
-	// Backend is the task backend, checked by health; nil when Task is.
+	// Assistant answers chat and transcribetask; nil when the app has no task section.
+	Assistant Assistant
+	// Backend is the app's task backend, checked by health; nil when it has none.
 	Backend *backend.Client
-	// RAG answers transcriberag; nil when the app has no RAG service.
-	RAG *rag.Client
+	// RAG answers transcriberag and RAG calls; nil when the app has no RAG service.
+	RAG chat.KnowledgeSearcher
+	// Greeting, when set, opens calls to this app instead of the global greeting.
+	Greeting string
+}
+
+// greeting is what a call to app opens with: its own greeting, else fallback.
+func (app *App) greeting(fallback string) string {
+	if app.Greeting != "" {
+		return app.Greeting
+	}
+	return fallback
 }
 
 type Handler struct {
-	sarvam *sarvam.Client
+	speech Speech
 	apps   map[string]*App
+	// rtc serves WebRTC sessions; nil leaves the rtc routes out.
+	rtc *rtc.Manager
+	// rtcGreeting is spoken when an rtc session connects; empty for none.
+	rtcGreeting string
+	// fillerAfter is how long a caller waits for an answer before hearing a filler
+	// ("one moment"); 0 for none. fillers keeps them, voiced, by language.
+	fillerAfter time.Duration
+	fillers     sync.Map
+	// appointments books calls; nil leaves the appointment routes out.
+	appointments *schedule.Service
 }
 
-func NewHandler(sarvamClient *sarvam.Client, apps map[string]*App) *Handler {
-	return &Handler{sarvam: sarvamClient, apps: apps}
+func NewHandler(speech Speech, apps map[string]*App) *Handler {
+	return &Handler{speech: speech, apps: apps}
+}
+
+// EnableRTC adds the WebRTC routes, served by sessions. greeting, when not empty, is
+// spoken to each caller when the call connects.
+func (h *Handler) EnableRTC(sessions *rtc.Manager, greeting string) {
+	h.rtc, h.rtcGreeting = sessions, greeting
 }
 
 // Routes registers the endpoints under prefix (e.g. "/irrl/ai"), wrapped in CORS for allowedOrigin.
 func (h *Handler) Routes(prefix, allowedOrigin string) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+prefix+"/{app}/chat", h.chat)
 	mux.HandleFunc("POST "+prefix+"/{app}/transcribetask", h.transcribeTask)
 	mux.HandleFunc("POST "+prefix+"/{app}/transcriberag", h.transcribeRAG)
 	mux.HandleFunc("GET "+prefix+"/health", h.health)
+	if h.rtc != nil {
+		mux.HandleFunc("POST "+prefix+"/{app}/rtc/offer", h.rtcOffer)
+		mux.HandleFunc("POST "+prefix+"/{app}/rtc/rag/offer", h.rtcRAGOffer)
+		mux.HandleFunc("DELETE "+prefix+"/rtc/sessions/{id}", h.rtcClose)
+	}
+	if h.appointments != nil {
+		mux.HandleFunc("POST "+prefix+"/appointments", h.bookAppointment)
+		mux.HandleFunc("GET "+prefix+"/appointments", h.listAppointments)
+		mux.HandleFunc("GET "+prefix+"/appointments/{id}", h.getAppointment)
+		mux.HandleFunc("DELETE "+prefix+"/appointments/{id}", h.cancelAppointment)
+	}
 	return withCORS(mux, allowedOrigin)
 }
 
+// transcribeResponse is the reply of transcribetask and transcriberag; existing clients
+// depend on its shape.
 type transcribeResponse struct {
 	Transcript        string `json:"transcript"`
 	LanguageCode      string `json:"language_code"`
@@ -63,40 +117,123 @@ type transcribeResponse struct {
 	Error           string `json:"error,omitempty"`
 }
 
-// transcribeTask answers a question with Claude calling the app's backend endpoints as
-// tools: for questions about live data and for starting workflows (see serve for the input forms).
-func (h *Handler) transcribeTask(w http.ResponseWriter, r *http.Request) {
-	name, app := h.app(w, r)
+// chatResponse is the reply of chat: transcribeResponse's fields, with the audio only when
+// spoken, plus how the question was answered.
+type chatResponse struct {
+	Transcript        string `json:"transcript"`
+	LanguageCode      string `json:"language_code"`
+	ReplyLanguageCode string `json:"reply_language_code"`
+	QuestionEnglish   string `json:"question_english,omitempty"`
+	AnswerEnglish     string `json:"answer_english,omitempty"`
+	Answer            string `json:"answer"`
+	// Intent is knowledge, live_data, combined, action or none (see package chat).
+	Intent    string          `json:"intent,omitempty"`
+	ToolsUsed []chat.ToolCall `json:"tools_used"`
+	// AudioBase64 is set when the reply was spoken: by default when the question was
+	// audio, or as the request's "speak" says.
+	AudioBase64 string `json:"audio_base64,omitempty"`
+	AudioMime   string `json:"audio_mime,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+// chat answers a question with Claude, which picks the app's tools (backend endpoints, RAG
+// lookups or several of them). See readQuestion for the input forms.
+func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
+	app := h.assistantApp(w, r)
 	if app == nil {
 		return
 	}
-	if app.Task == nil {
-		writeError(w, http.StatusNotFound, fmt.Sprintf("app %q has no task backend", name))
+	q := h.question(w, r)
+	if q == nil {
 		return
 	}
-	h.serve(w, r, func(ctx context.Context, question string) (string, error) {
-		return app.Task.Answer(ctx, question, sarvam.SpeechLanguages[english])
+	speak := q.spoken
+	if q.speak != nil {
+		speak = *q.speak
+	}
+
+	ex := h.process(r.Context(), q, askAssistant(app), speak)
+	writeJSON(w, http.StatusOK, newChatResponse(q, ex))
+}
+
+// newChatResponse builds chat's reply from the question and what the pipeline produced.
+func newChatResponse(q *question, ex exchange) chatResponse {
+	response := chatResponse{
+		Transcript:        q.text,
+		LanguageCode:      q.languageCode,
+		ReplyLanguageCode: ex.replyCode,
+		QuestionEnglish:   ex.questionEnglish,
+		AnswerEnglish:     ex.answerEnglish(),
+		Answer:            ex.answer,
+		ToolsUsed:         []chat.ToolCall{},
+		AudioBase64:       ex.audioBase64,
+		Error:             ex.errorText(),
+	}
+	if ex.result != nil {
+		response.Intent = ex.result.Intent
+		if ex.result.ToolCalls != nil {
+			response.ToolsUsed = ex.result.ToolCalls
+		}
+	}
+	if ex.audioBase64 != "" {
+		response.AudioMime = "audio/wav"
+	}
+	return response
+}
+
+// transcribeTask answers a question with Claude and the app's tools, always spoken.
+// Kept for existing clients; chat is the same with a choice of spoken reply.
+func (h *Handler) transcribeTask(w http.ResponseWriter, r *http.Request) {
+	if app := h.assistantApp(w, r); app != nil {
+		h.transcribe(w, r, askAssistant(app))
+	}
+}
+
+// transcribeRAG answers a question straight from the app's RAG service, which only reads
+// its documents. Always spoken.
+func (h *Handler) transcribeRAG(w http.ResponseWriter, r *http.Request) {
+	fmt.Println("reached----")
+	if app := h.ragApp(w, r); app != nil {
+		h.transcribe(w, r, askRAG(app))
+	}
+}
+
+// transcribe runs the pipeline with a spoken reply and writes transcribeResponse.
+func (h *Handler) transcribe(w http.ResponseWriter, r *http.Request, answer answerFunc) {
+	q := h.question(w, r)
+	if q == nil {
+		return
+	}
+	ex := h.process(r.Context(), q, answer, true)
+	writeJSON(w, http.StatusOK, transcribeResponse{
+		Transcript:        q.text,
+		LanguageCode:      q.languageCode,
+		ReplyLanguageCode: ex.replyCode,
+		QuestionEnglish:   ex.questionEnglish,
+		AnswerEnglish:     ex.answerEnglish(),
+		Answer:            ex.answer,
+		AudioBase64:       ex.audioBase64,
+		AudioMime:         "audio/wav",
+		Error:             ex.errorText(),
 	})
 }
 
-// transcribeRAG answers a question from the app's RAG service, which only reads its
-// documents (see serve for the input forms).
-func (h *Handler) transcribeRAG(w http.ResponseWriter, r *http.Request) {
-	name, app := h.app(w, r)
-	if app == nil {
-		return
+// askAssistant answers with the app's assistant, in English.
+func askAssistant(app *App) answerFunc {
+	return func(ctx context.Context, question string) (*chat.Result, error) {
+		return app.Assistant.Run(ctx, chat.Request{Question: question, ReplyLanguage: sarvam.SpeechLanguages[english]})
 	}
-	if app.RAG == nil {
-		writeError(w, http.StatusNotFound, fmt.Sprintf("app %q has no RAG service", name))
-		return
-	}
-	h.serve(w, r, func(ctx context.Context, question string) (string, error) {
+}
+
+// askRAG answers straight from the app's RAG service, in English, without Claude.
+func askRAG(app *App) answerFunc {
+	return func(ctx context.Context, question string) (*chat.Result, error) {
 		result, err := app.RAG.Query(ctx, question)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		return stripCitations(result.Answer), nil
-	})
+		return &chat.Result{Answer: rag.CleanAnswer(result.Answer), Intent: chat.IntentKnowledge}, nil
+	}
 }
 
 // app returns the app named by the {app} path segment, or writes a 404 and returns nil.
@@ -110,151 +247,32 @@ func (h *Handler) app(w http.ResponseWriter, r *http.Request) (string, *App) {
 	return name, app
 }
 
-// english is the language every question is answered in before translating back.
-const english = "en-IN"
-
-// answerFunc answers an English question in English.
-type answerFunc func(ctx context.Context, question string) (string, error)
-
-// serve runs the shared pipeline:
-//  1. read the question, spoken or typed, and its language
-//  2. translate it to English
-//  3. answer it in English
-//  4. translate the answer back to the user's language and speak it
-func (h *Handler) serve(w http.ResponseWriter, r *http.Request, answer answerFunc) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
-
-	question, status, err := h.readQuestion(r)
-	if err != nil {
-		writeError(w, status, err.Error())
-		return
+// assistantApp is app for routes that need the assistant: it also writes a 404 when the
+// app has no task section.
+func (h *Handler) assistantApp(w http.ResponseWriter, r *http.Request) *App {
+	name, app := h.app(w, r)
+	if app == nil {
+		return nil
 	}
-
-	// The question is translated from its own language; the reply goes back in that
-	// language when Sarvam can voice it, otherwise in English.
-	questionCode := question.LanguageCode
-	if !isKnownLanguage(questionCode) {
-		questionCode = english
+	if app.Assistant == nil {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("app %q has no task section", name))
+		return nil
 	}
-	replyCode := question.LanguageCode
-	if _, ok := sarvam.SpeechLanguages[replyCode]; !ok {
-		replyCode = english
-	}
-	log.Printf("question language %q, reply language %s", question.LanguageCode, replyCode)
-
-	response := transcribeResponse{
-		Transcript:        question.Transcript,
-		LanguageCode:      question.LanguageCode,
-		ReplyLanguageCode: replyCode,
-		AudioMime:         "audio/wav",
-	}
-	fail := func(step string, err error) {
-		log.Printf("%s failed: %v", step, err)
-		response.Error = err.Error()
-		writeJSON(w, http.StatusOK, response)
-	}
-
-	questionEnglish, err := h.sarvam.Translate(question.Transcript, questionCode, english)
-	if err != nil {
-		fail("question translation", err)
-		return
-	}
-	response.QuestionEnglish = questionEnglish
-
-	answerEnglish, err := answer(r.Context(), questionEnglish)
-	if err != nil {
-		fail("answer", err)
-		return
-	}
-	response.AnswerEnglish = answerEnglish
-
-	text, err := h.sarvam.Translate(answerEnglish, english, replyCode)
-	if err != nil {
-		fail("answer translation", err)
-		return
-	}
-	response.Answer = text
-
-	audioBase64, err := h.sarvam.TextToSpeech(text, replyCode)
-	if err != nil {
-		fail("text-to-speech", err)
-		return
-	}
-	response.AudioBase64 = audioBase64
-	writeJSON(w, http.StatusOK, response)
+	return app
 }
 
-// isKnownLanguage reports whether code is a language Sarvam can translate from.
-func isKnownLanguage(code string) bool {
-	return sarvam.TranslateLanguages[code]
-}
-
-// readQuestion takes the user's question from the request in one of these forms:
-//   - JSON body {"text": "..."}
-//   - form field "text" (multipart or URL-encoded)
-//   - multipart file "audio", transcribed by Sarvam
-//
-// Typed text can be in any language; Sarvam detects it so the reply can match.
-// On failure it returns the HTTP status to reply with.
-func (h *Handler) readQuestion(r *http.Request) (*sarvam.Transcript, int, error) {
-	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-		var body struct {
-			Text string `json:"text"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			return nil, http.StatusBadRequest, errors.New("Invalid JSON body")
-		}
-		return h.typedQuestion(body.Text)
+// ragApp is app for routes that answer from the RAG service: it also writes a 404 when
+// the app has none.
+func (h *Handler) ragApp(w http.ResponseWriter, r *http.Request) *App {
+	name, app := h.app(w, r)
+	if app == nil {
+		return nil
 	}
-
-	if err := r.ParseMultipartForm(maxUploadBytes); err != nil && !errors.Is(err, http.ErrNotMultipart) {
-		return nil, http.StatusBadRequest, errors.New("Unable to read request")
+	if app.RAG == nil {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("app %q has no RAG service", name))
+		return nil
 	}
-	if text := r.FormValue("text"); strings.TrimSpace(text) != "" {
-		return h.typedQuestion(text)
-	}
-
-	file, header, err := r.FormFile("audio")
-	if err != nil {
-		return nil, http.StatusBadRequest, errors.New("Audio file or text required")
-	}
-	defer file.Close()
-
-	audio, err := io.ReadAll(file)
-	if err != nil {
-		return nil, http.StatusBadRequest, errors.New("Unable to read audio")
-	}
-
-	result, err := h.sarvam.Transcribe(audio, header.Filename)
-	if err != nil {
-		return nil, http.StatusBadGateway, err
-	}
-	return result, 0, nil
-}
-
-// typedQuestion wraps typed text as a transcript, with its language detected by Sarvam.
-// If detection fails the question is still answered, with the reply falling back to English.
-func (h *Handler) typedQuestion(text string) (*sarvam.Transcript, int, error) {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil, http.StatusBadRequest, errors.New("Text required")
-	}
-	code, err := h.sarvam.DetectLanguage(text)
-	if err != nil {
-		log.Printf("language detection failed: %v", err)
-	}
-	return &sarvam.Transcript{Transcript: text, LanguageCode: code}, 0, nil
-}
-
-// citationPattern matches source references such as [Doc.pdf, pp. 10-16] in RAG answers.
-var citationPattern = regexp.MustCompile(`\s*\[[^\]]*\.(?:pdf|docx?|txt|md)[^\]]*\]`)
-
-// stripCitations removes source references and markdown emphasis so the answer reads
-// naturally when translated and spoken.
-func stripCitations(s string) string {
-	s = citationPattern.ReplaceAllString(s, "")
-	s = strings.ReplaceAll(s, "**", "")
-	return strings.TrimSpace(s)
+	return app
 }
 
 // health checks each app's task backend and reports "ok", "not checked" (no health
@@ -294,7 +312,7 @@ func (h *Handler) health(w http.ResponseWriter, r *http.Request) {
 func withCORS(next http.Handler, allowedOrigin string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", allowedOrigin)
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		w.Header().Set("Access-Control-Max-Age", "86400")
 		if allowedOrigin != "*" {

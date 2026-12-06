@@ -1,4 +1,6 @@
 // Package rag calls a RAG service's query endpoint (by default POST /api/v1/rag/query).
+// Every query names the agent asking, so one RAG service can serve several agents, each
+// from its own database.
 package rag
 
 import (
@@ -8,21 +10,32 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
 
 type Client struct {
 	queryURL string
+	agent    string
 	http     *http.Client
 }
 
-// NewClient queries baseURL + queryPath.
-func NewClient(baseURL, queryPath string) *Client {
+// NewClient queries baseURL + queryPath on behalf of agent, which the RAG service uses to
+// pick the agent's database.
+func NewClient(baseURL, queryPath, agent string) *Client {
 	return &Client{
 		queryURL: strings.TrimRight(baseURL, "/") + "/" + strings.TrimLeft(queryPath, "/"),
+		agent:    agent,
 		http:     &http.Client{Timeout: 90 * time.Second},
 	}
+}
+
+// queryRequest is the body of a query.
+type queryRequest struct {
+	Question string `json:"question"`
+	// Agent names the agent asking; the RAG service answers from that agent's database.
+	Agent string `json:"agent"`
 }
 
 type Source struct {
@@ -47,7 +60,7 @@ type Response struct {
 
 // Query asks the RAG service a question and returns its answer (in English).
 func (c *Client) Query(ctx context.Context, question string) (*Response, error) {
-	payload, err := json.Marshal(map[string]string{"question": question})
+	payload, err := json.Marshal(queryRequest{Question: question, Agent: c.agent})
 	if err != nil {
 		return nil, err
 	}
@@ -87,4 +100,15 @@ func truncate(s string, n int) string {
 		return s[:n]
 	}
 	return s
+}
+
+// citationPattern matches source references such as [Doc.pdf, pp. 10-16] in RAG answers.
+var citationPattern = regexp.MustCompile(`\s*\[[^\]]*\.(?:pdf|docx?|txt|md)[^\]]*\]`)
+
+// CleanAnswer removes source references and markdown emphasis so the answer reads
+// naturally when translated and spoken.
+func CleanAnswer(s string) string {
+	s = citationPattern.ReplaceAllString(s, "")
+	s = strings.ReplaceAll(s, "**", "")
+	return strings.TrimSpace(s)
 }

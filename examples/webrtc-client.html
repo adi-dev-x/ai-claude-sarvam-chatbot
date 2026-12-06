@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ai-chatbot WebRTC test client</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; color: #1d1d1f; }
+  fieldset { border: 1px solid #ccc; border-radius: 8px; margin-bottom: 1rem; }
+  label { display: block; margin: .25rem 0; }
+  input[type=text] { width: 100%; box-sizing: border-box; padding: .4rem; }
+  button { padding: .4rem .9rem; margin-right: .4rem; }
+  #state { font-weight: 600; }
+  #log { background: #f5f5f7; border-radius: 8px; padding: .75rem; height: 320px; overflow: auto; font: 13px/1.4 ui-monospace, monospace; white-space: pre-wrap; }
+  .you { color: #0a58ca; } .bot { color: #146c43; } .err { color: #b02a37; }
+</style>
+</head>
+<body>
+<h1>ai-chatbot WebRTC test client</h1>
+<p>Open this file in a browser (Chrome, Edge, Firefox or Safari). Each tab is its own session.
+The microphone needs <code>https://</code> or <code>localhost</code>.</p>
+
+<fieldset>
+  <label>Server URL with prefix <input type="text" id="base" value="http://localhost:5090/irrl/ai"></label>
+  <label>App <input type="text" id="app" value="irrl"></label>
+  <label><input type="checkbox" id="voice" checked> Voice (microphone and spoken replies)</label>
+  <button id="connect">Connect</button>
+  <button id="hangup" disabled>Hang up</button>
+  <button id="interrupt" disabled>Interrupt</button>
+  State: <span id="state">disconnected</span>
+</fieldset>
+
+<fieldset>
+  <label>Type a question <input type="text" id="text" disabled placeholder="e.g. How many units are free?"></label>
+  <label><input type="checkbox" id="speak"> Speak the reply to typed questions</label>
+</fieldset>
+
+<div id="log"></div>
+<audio id="remote" autoplay></audio>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let pc, dc, mic, sessionId;
+
+function log(text, cls) {
+  const line = document.createElement("div");
+  if (cls) line.className = cls;
+  line.textContent = text;
+  $("log").append(line);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+function setConnected(on) {
+  $("connect").disabled = on;
+  $("hangup").disabled = !on;
+  $("interrupt").disabled = !on;
+  $("text").disabled = !on;
+}
+
+// The server answers with every candidate in the SDP, so the offer must carry ours too.
+function waitForCandidates(pc) {
+  if (pc.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { if (pc.iceGatheringState === "complete") resolve(); };
+    pc.addEventListener("icegatheringstatechange", done);
+    setTimeout(resolve, 3000); // use what we have
+  });
+}
+
+async function connect() {
+  const base = $("base").value.replace(/\/$/, "");
+  pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+  pc.onconnectionstatechange = () => {
+    log("connection: " + pc.connectionState);
+    if (["failed", "closed"].includes(pc.connectionState)) hangup();
+  };
+  pc.ontrack = (e) => { $("remote").srcObject = e.streams[0] || new MediaStream([e.track]); };
+
+  dc = pc.createDataChannel("chat");
+  dc.onmessage = (e) => onEvent(JSON.parse(e.data));
+
+  if ($("voice").checked) {
+    mic = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    mic.getTracks().forEach((t) => pc.addTrack(t, mic));
+  }
+
+  await pc.setLocalDescription(await pc.createOffer());
+  await waitForCandidates(pc);
+  const res = await fetch(`${base}/${$("app").value}/rtc/offer`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "offer", sdp: pc.localDescription.sdp }),
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || res.statusText);
+  sessionId = body.session_id;
+  await pc.setRemoteDescription({ type: "answer", sdp: body.sdp });
+  setConnected(true);
+}
+
+function onEvent(e) {
+  switch (e.type) {
+    case "ready": log(`session ${e.session_id} for ${e.app} (audio: ${e.audio})`); break;
+    case "state": $("state").textContent = e.state; break;
+    case "transcript": log(`you [${e.language_code || "?"}]: ${e.text}`, "you"); break;
+    case "answer":
+      log(`bot [${e.reply_language_code}]: ${e.answer || "(no answer)"}`, "bot");
+      if (e.tools_used?.length) log("   tools: " + e.tools_used.map((t) => t.name).join(", "));
+      if (e.error) log("   error: " + e.error, "err");
+      break;
+    case "error": log("error: " + e.error, "err"); break;
+    default: log(JSON.stringify(e));
+  }
+}
+
+async function hangup() {
+  const base = $("base").value.replace(/\/$/, "");
+  if (sessionId) {
+    fetch(`${base}/rtc/sessions/${sessionId}`, { method: "DELETE" }).catch(() => {});
+    sessionId = null;
+  }
+  mic?.getTracks().forEach((t) => t.stop());
+  pc?.close();
+  pc = dc = mic = null;
+  $("state").textContent = "disconnected";
+  setConnected(false);
+}
+
+$("connect").onclick = () => connect().catch((err) => { log("connect failed: " + err.message, "err"); hangup(); });
+$("hangup").onclick = hangup;
+$("interrupt").onclick = () => dc?.send(JSON.stringify({ type: "interrupt" }));
+$("text").onkeydown = (e) => {
+  if (e.key !== "Enter" || !e.target.value.trim() || dc?.readyState !== "open") return;
+  dc.send(JSON.stringify({ type: "text", text: e.target.value, speak: $("speak").checked }));
+  e.target.value = "";
+};
+</script>
+</body>
+</html>

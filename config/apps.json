@@ -1,6 +1,12 @@
 {
   "apps": {
     "irrl": {
+      "description": "Rental business figures: income, orders, fleet and equipment status, rental returns, customers and what they owe, repairs.",
+      "webcall": {
+        "email": "${IRRL_WEBCALL_EMAIL}",
+        "password": "${IRRL_WEBCALL_PASSWORD}",
+        "name": "Rental Assistant"
+      },
       "task": {
         "system_prompt_file": "prompts/irrl_task.md",
         "backend": {
@@ -282,9 +288,58 @@
       }
     },
     "bamboo": {
+      "description": "The BambooLoops platform: how it works, its services, listings, processes and policies.",
+      "greeting": "Hi, this is BambooLoops. What would you like to know?",
+      "webcall": {
+        "email": "${BAMBOO_WEBCALL_EMAIL}",
+        "password": "${BAMBOO_WEBCALL_PASSWORD}",
+        "name": "BambooLoops Assistant"
+      },
+      "task": {
+        "system_prompt_file": "prompts/bamboo_task.md",
+        "rag_first": true,
+        "tools": [
+          {
+            "name": "search_knowledge",
+            "source": "rag",
+            "description": "Search the BambooLoops knowledge base (how the platform works: its services, listings, processes and policies) and get an answer drawn from its documents. Ask one focused question per call, in English; for a question with several parts, call it once per part."
+          }
+        ]
+      },
       "rag": {
         "base_url": "${RAG_URL:-http://localhost:8000}",
-        "query_path": "/api/v1/rag/query"
+        "query_path": "/api/v1/rag/query",
+        "agent": "bamboo"
+      }
+    },
+    "central": {
+      "description": "The front desk: books a call back from the right agent.",
+      "greeting": "Hi, this is the front desk. Tell me what you need, and I will have the right assistant call you back. When should they call?",
+      "webcall": {
+        "email": "${CENTRAL_WEBCALL_EMAIL}",
+        "password": "${CENTRAL_WEBCALL_PASSWORD}",
+        "name": "Front Desk"
+      },
+      "task": {
+        "system_prompt_file": "prompts/central_task.md",
+        "tools": [
+          {
+            "name": "list_agents",
+            "source": "scheduler"
+          },
+          {
+            "name": "schedule_call",
+            "source": "scheduler"
+          },
+          {
+            "name": "list_scheduled_calls",
+            "source": "scheduler"
+          },
+          {
+            "name": "cancel_scheduled_call",
+            "source": "scheduler"
+          }
+        ]
       }
     }
   }
